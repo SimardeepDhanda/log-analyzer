@@ -1,4 +1,5 @@
 import argparse
+import ipaddress
 import sys
 from datetime import timedelta
 
@@ -13,6 +14,21 @@ def positive_int(text):
     return value
 
 
+def network(text):
+    try:
+        return ipaddress.ip_network(text, strict=False)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
+def is_ignored(ip, networks):
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False  # sshd can log a hostname instead of an ip
+    return any(address in net for net in networks)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="loganalyzer", description="Flag brute-force ssh logins in an auth log."
@@ -22,6 +38,8 @@ def main(argv=None):
                         help="failed logins needed to flag an ip (default: 5)")
     parser.add_argument("--window", type=positive_int, default=10,
                         help="minutes the failures must fall within (default: 10)")
+    parser.add_argument("--ignore", type=network, action="append", default=[], metavar="IP",
+                        help="skip an ip or range like 10.0.0.0/8, can be repeated")
     args = parser.parse_args(argv)
 
     try:
@@ -30,6 +48,7 @@ def main(argv=None):
     except OSError as e:
         print(f"can't read {args.logfile}: {e.strerror}", file=sys.stderr)
         return 2
+    events = [e for e in events if not is_ignored(e.ip, args.ignore)]
 
     alerts = find_brute_force(events, args.threshold, timedelta(minutes=args.window))
     print(f"{len(events)} login attempts, {len(alerts)} suspicious ips")
