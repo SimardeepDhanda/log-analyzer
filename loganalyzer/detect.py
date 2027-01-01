@@ -13,6 +13,14 @@ class Alert:
     logged_in_as: set = field(default_factory=set)
 
 
+@dataclass
+class TargetedUser:
+    user: str
+    first: datetime
+    last: datetime
+    ips: set
+
+
 def find_brute_force(events, threshold=5, window=timedelta(minutes=10)):
     """Flag ips with at least `threshold` failed logins inside `window`.
 
@@ -44,3 +52,29 @@ def find_brute_force(events, threshold=5, window=timedelta(minutes=10)):
         alert.users.update(e.user for e in new)
         alert.last = event.time
     return sorted(alerts.values(), key=lambda a: a.failures, reverse=True)
+
+
+def find_targeted_users(events, min_ips=5, window=timedelta(hours=1)):
+    """Flag users with failed logins from at least `min_ips` ips inside `window`.
+
+    This catches attacks spread over many ips, where each one stays under
+    the brute force threshold.
+    """
+    recent = defaultdict(deque)
+    targets = {}
+    for event in sorted(events, key=lambda e: e.time):
+        if event.success:
+            continue
+        queue = recent[event.user]
+        queue.append(event)
+        while event.time - queue[0].time > window:
+            queue.popleft()
+        ips = {e.ip for e in queue}
+        if len(ips) < min_ips:
+            continue
+        target = targets.setdefault(
+            event.user, TargetedUser(event.user, queue[0].time, event.time, set())
+        )
+        target.ips |= ips
+        target.last = event.time
+    return sorted(targets.values(), key=lambda t: len(t.ips), reverse=True)

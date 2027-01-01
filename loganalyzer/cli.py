@@ -3,7 +3,7 @@ import ipaddress
 import sys
 from datetime import timedelta
 
-from .detect import find_brute_force
+from .detect import find_brute_force, find_targeted_users
 from .parser import parse_line
 
 
@@ -38,6 +38,8 @@ def main(argv=None):
                         help="failed logins needed to flag an ip (default: 5)")
     parser.add_argument("--window", type=positive_int, default=10,
                         help="minutes the failures must fall within (default: 10)")
+    parser.add_argument("--min-ips", type=positive_int, default=5,
+                        help="ips failing on one user within an hour to flag it (default: 5)")
     parser.add_argument("--ignore", type=network, action="append", default=[], metavar="IP",
                         help="skip an ip or range like 10.0.0.0/8, can be repeated")
     args = parser.parse_args(argv)
@@ -58,4 +60,8 @@ def main(argv=None):
         print(f"  users tried: {', '.join(sorted(alert.users))}")
         if alert.logged_in_as:
             print(f"  WARNING: then logged in as {', '.join(sorted(alert.logged_in_as))}")
+
+    for target in find_targeted_users(events, args.min_ips):
+        print(f"\nuser {target.user}")
+        print(f"  failed logins from {len(target.ips)} ips, {target.first} to {target.last}")
     return 0
