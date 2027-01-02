@@ -21,6 +21,14 @@ class TargetedUser:
     ips: set
 
 
+@dataclass
+class Sprayer:
+    ip: str
+    first: datetime
+    last: datetime
+    users: set
+
+
 def find_brute_force(events, threshold=5, window=timedelta(minutes=10)):
     """Flag ips with at least `threshold` failed logins inside `window`.
 
@@ -60,21 +68,39 @@ def find_targeted_users(events, min_ips=5, window=timedelta(hours=1)):
     This catches attacks spread over many ips, where each one stays under
     the brute force threshold.
     """
+    groups = _failures_with_many(events, "user", "ip", min_ips, window)
+    return [TargetedUser(*group) for group in groups]
+
+
+def find_spraying(events, min_users=5, window=timedelta(days=1)):
+    """Flag ips with failed logins for at least `min_users` users inside `window`.
+
+    The long window catches ips that try a few passwords on lots of accounts
+    slowly enough to stay under the brute force threshold.
+    """
+    groups = _failures_with_many(events, "ip", "user", min_users, window)
+    return [Sprayer(*group) for group in groups]
+
+
+def _failures_with_many(events, key, other, minimum, window):
+    """Group failures by `key`, keeping those with `minimum` different `other`s in `window`.
+
+    Returns (key, first, last, others) tuples, most others first.
+    """
     recent = defaultdict(deque)
-    targets = {}
+    found = {}
     for event in sorted(events, key=lambda e: e.time):
         if event.success:
             continue
-        queue = recent[event.user]
+        name = getattr(event, key)
+        queue = recent[name]
         queue.append(event)
         while event.time - queue[0].time > window:
             queue.popleft()
-        ips = {e.ip for e in queue}
-        if len(ips) < min_ips:
+        others = {getattr(e, other) for e in queue}
+        if len(others) < minimum:
             continue
-        target = targets.setdefault(
-            event.user, TargetedUser(event.user, queue[0].time, event.time, set())
-        )
-        target.ips |= ips
-        target.last = event.time
-    return sorted(targets.values(), key=lambda t: len(t.ips), reverse=True)
+        first, _, seen = found.get(name, (queue[0].time, None, set()))
+        found[name] = (first, event.time, seen | others)
+    groups = [(name, *group) for name, group in found.items()]
+    return sorted(groups, key=lambda g: len(g[3]), reverse=True)

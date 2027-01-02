@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
 from loganalyzer.cli import main
-from loganalyzer.detect import find_brute_force, find_targeted_users
+from loganalyzer.detect import find_brute_force, find_spraying, find_targeted_users
 from loganalyzer.parser import Event
 
 START = datetime(2026, 12, 1)
@@ -72,3 +72,45 @@ def test_cli_shows_targeted_user(tmp_path, capsys):
     ))
     assert main([str(log)]) == 0
     assert "user root\n  failed logins from 5 ips" in capsys.readouterr().out
+
+
+def spray(count, gap):
+    return [Event(START + i * gap, "203.0.113.7", f"user{i}", False) for i in range(count)]
+
+
+def test_slow_spraying_is_flagged():
+    events = spray(8, timedelta(hours=1))
+    assert find_brute_force(events) == []
+    [sprayer] = find_spraying(events)
+    assert sprayer.ip == "203.0.113.7"
+    assert len(sprayer.users) == 8
+    assert sprayer.first == START
+    assert sprayer.last == START + timedelta(hours=7)
+
+
+def test_same_user_over_and_over_is_not_spraying():
+    assert find_spraying(fails(20, timedelta(hours=1))) == []
+
+
+def write_spray(path, minutes):
+    path.write_text("".join(
+        f"Dec  1 0{i * minutes // 60}:{i * minutes % 60:02}:00 web1 sshd[1]: "
+        f"Failed password for user{i} from 203.0.113.7 port 22 ssh2\n"
+        for i in range(5)
+    ))
+
+
+def test_cli_shows_sprayer(tmp_path, capsys):
+    write_spray(tmp_path / "auth.log", minutes=30)
+    assert main([str(tmp_path / "auth.log")]) == 0
+    out = capsys.readouterr().out
+    assert "1 suspicious ips" in out
+    assert "slowly tried 5 users" in out
+
+
+def test_cli_does_not_list_brute_force_ip_twice(tmp_path, capsys):
+    write_spray(tmp_path / "auth.log", minutes=1)
+    assert main([str(tmp_path / "auth.log")]) == 0
+    out = capsys.readouterr().out
+    assert "1 suspicious ips" in out
+    assert "slowly tried" not in out
